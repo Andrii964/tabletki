@@ -50,9 +50,9 @@ function initState() {
     qty: {}, rxOk: {}, ai: {}, aiChat: [], aiFail: true,
     cart: [], draft: null, orders: [], orderSeq: 48213,
     kit: [
-      { id: 'ibu400', left: 4, per: 2, unit: 'таб.', note: '1 таб. × 2 рази на день' },
-      { id: 'd3', left: 24, per: 1, unit: 'капс.', note: '1 капс. щодня, зранку' },
-      { id: 'lorat', left: 7, per: 1, unit: 'таб.', note: '1 таб. увечері' },
+      { id: 'ibu400', left: 4, dose: 1, per: 2, unit: 'таб.', note: '1 таб. × 2 рази на день' },
+      { id: 'd3', left: 24, dose: 1, per: 1, unit: 'капс.', note: '1 капс. щодня, зранку' },
+      { id: 'lorat', left: 7, dose: 1, per: 1, unit: 'таб.', note: '1 таб. увечері' },
     ],
     doneToday: [], snooze: {}, remindOn: true,
     profile: { name: '', phone: '', addr: 'вул. Пасічна, 42, кв. 17' },
@@ -71,7 +71,8 @@ const money = (n) => `${n} грн`;
 const plural = (n, a, b, c) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c); };
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const cartCount = () => S.cart.reduce((a, i) => a + i.qty, 0);
-const daysLeft = (k) => Math.floor(k.left / Math.max(k.per, 1));
+const unitOf = (d) => /апсул/i.test(d.form) ? 'капс.' : /іроп|озчин|раплі/i.test(d.form) ? 'мл' : 'таб.';
+const daysLeft = (k) => Math.floor(k.left / Math.max((k.dose || 1) * k.per, 1));
 const kitItem = (id) => S.kit.find(k => k.id === id);
 
 const hhmmOf = (ms) => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
@@ -131,6 +132,50 @@ function sortOffers(list) {
     if (s === 'cheap') return a.total - b.total;
     return a.ph.km - b.ph.km;
   });
+}
+
+/* ========== 3b. Живий ШІ (Gemini) ========== */
+/* Ключ береться з localStorage ('gkey'), у коді його немає. Без ключа працюють заготовлені відповіді. */
+const GEMINI_MODEL = 'gemini-3-flash-preview';
+const gkey = () => { try { return localStorage.getItem('gkey') || ''; } catch (e) { return ''; } };
+const aiLive = () => gkey().length > 10;
+
+async function askGemini(q) {
+  const sys = `Ти ШІ-помічник українського аптечного застосунку Tabletki.ua.
+Відповідай українською, 2-4 речення, без списків і без розмітки.
+Не став діагнозів і не призначай лікування - радь звернутися до лікаря або фармацевта.
+Наприкінці відповіді про здоровʼя додавай: Це не медична порада.
+В аптечці користувача: ${S.kit.map(k => drugById(k.id).name + ' (' + drugById(k.id).sub + ')').join(', ') || 'нічого'}.`;
+  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
+      method: 'POST', signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gkey() },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: sys }] },
+        contents: [{ role: 'user', parts: [{ text: q }] }],
+        generationConfig: { maxOutputTokens: 400 }
+      })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const t = j.candidates && j.candidates[0] && j.candidates[0].content
+      && j.candidates[0].content.parts && j.candidates[0].content.parts[0].text;
+    if (!t || !t.trim()) throw new Error('порожня відповідь');
+    return t.trim();
+  } finally { clearTimeout(tm); }
+}
+
+/* Відповідь бота: жива модель, якщо є ключ; інакше - заготовлена. */
+function aiAnswer(q, fallback) {
+  if (!aiLive()) { setTimeout(() => pushBot(fallback()), 900); return; }
+  askGemini(q)
+    .then(t => pushBot(esc(t).replace(/\n/g, '<br>')))
+    .catch(e => pushBot(fallback() + `<div class="cap sec" style="margin-top:6px">Живу модель не вдалося запитати (${esc(String(e.message || e))}), показано вбудовану відповідь.</div>`));
+}
+function pushBot(t) {
+  S.aiChat.push({ who: 'bot', t }); S.aiBusy = false; rerender();
+  const f = document.getElementById('aiq'); if (f) f.focus();
 }
 
 /* ========== 4. Екрани ========== */
@@ -259,7 +304,7 @@ pharm() {
       const miss = o.miss.length;
       return `<div class="card" style="gap:12px">
         <div><div class="row between top"><span class="bss grow">${o.ph.name}</span><span class="cap sec">${o.ph.km} км</span></div><div class="cap sec">${o.ph.addr}</div></div>
-        <div class="row wrap">${badge('b-ok', 'clock', o.ph.close === '24:00' ? 'Цілодобово' : `Відчинено до ${o.ph.close}`)}${o.full ? badge('b-ok', 'check', 'Є все') : (o.total > 0 ? badge('b-low', 'alert', `Немає ${miss} з ${items.length}`) : badge('b-out', 'close', 'Немає'))}${o.ph.delivery ? badge('b-n', 'truck', 'Доставка') : ''}</div>
+        <div class="row wrap">${badge('b-ok', 'clock', o.ph.close === '24:00' ? 'Цілодобово' : `Відчинено до ${o.ph.close}`)}${o.full ? badge('b-ok', 'check', 'Є все') : (o.total > 0 ? badge('b-low', 'alert', `Немає ${miss} з ${items.length}`) : badge('b-out', 'close', 'Немає'))}${o.ph.delivery ? badge('b-n', 'truck', 'Доставка') : badge('b-out', 'close', 'Без доставки')}</div>
         ${!o.full && o.total > 0 ? `<div class="bs warn">${o.miss.map(m => `${drugById(m.id).name}: ${m.st ? `лише ${m.st} уп.` : 'немає'}`).join('; ')}</div>` : ''}
         ${o.total > 0 ? `<div class="row between"><span class="h3">${money(o.total)}</span><button class="btn primary m" data-act="pick:${o.ph.id}">Обрати</button></div>`
           : `<div class="bs sec">Повідомимо, коли препарат зʼявиться.</div>`}
@@ -291,8 +336,8 @@ checkout() {
   const dr = S.draft, ph = phById(dr.ph), items = dr.items;
   const hasRx = items.some(i => drugById(i.id).rx);
   const goods = items.reduce((a, i) => a + priceOf(drugById(i.id), ph.id) * i.qty, 0);
-  const slot = slotById(dr.slot);
-  const ship = dr.mode === 'delivery' ? slot.price : 0;
+  const slot = dr.slot ? slotById(dr.slot) : null;
+  const ship = dr.mode === 'delivery' && slot ? slot.price : 0;
   return { bottom: 'single', html: `${sb()}${tbBack('Оформлення')}
   <div class="content">
     <div class="card">
@@ -315,14 +360,14 @@ checkout() {
       <div><label class="field-label" for="addr">Адреса доставки</label>
       <div class="field"><input id="addr" type="text" value="${esc(dr.addr || S.profile.addr)}" placeholder="вулиця, будинок, квартира"></div></div>
       <h2 class="h3">Коли привезти</h2>
-      ${slots().map(s => `<button class="radio ${slot.id === s.id ? 'on' : ''}" data-act="slot:${s.id}"><span class="rdot"></span><div class="grow"><div class="bss">${s.label}</div><div class="bs sec">${money(s.price)}${s.note ? ' · ' + s.note : ''}</div></div></button>`).join('')}
+      ${slots().map(s => `<button class="radio ${slot && slot.id === s.id ? 'on' : ''}" data-act="slot:${s.id}"><span class="rdot"></span><div class="grow"><div class="bss">${s.label}</div><div class="bs sec">${money(s.price)}${s.note ? ' · ' + s.note : ''}</div></div></button>`).join('')}
       ${hasRx ? `
         <h2 class="h3">Рецепт</h2>
         <div class="card" style="background:var(--in100)"><div class="row top" style="gap:12px;color:var(--in600)">${ic('rx', 'i20')}<div class="bs">Кур’єр не може перевірити паперовий рецепт. На кожен рецептурний препарат потрібен свій номер електронного рецепта — він приходить у SMS від лікаря.</div></div></div>
         ${items.filter(i => drugById(i.id).rx).map(i => { const rd = drugById(i.id), bad = dr.erxErr === i.id;
           return `<div><label class="field-label" for="erx-${i.id}">Номер е-рецепта · ${rd.name}</label>
           <div class="field ${bad ? 'bad' : ''}" id="erxField-${i.id}"><input id="erx-${i.id}" data-erx="${i.id}" type="text" inputmode="numeric" maxlength="7" placeholder="000 000" value="${esc((dr.erx || {})[i.id] || '')}" aria-describedby="erxHelp-${i.id}"><span class="erri">${ic('alert')}</span></div>
-          <div class="helper ${bad ? 'bad' : ''}" id="erxHelp-${i.id}">${bad ? 'Номер е-рецепта - це 6 цифр з SMS від лікаря' : 'Аптека погасить саме цей рецепт перед передачею кур’єру'}</div></div>`; }).join('')}
+          <div class="helper ${bad ? 'bad' : ''}" id="erxHelp-${i.id}">${bad ? 'Номер е-рецепта - це 6 цифр з SMS від лікаря' : '6 цифр із SMS від лікаря — аптека погасить саме цей рецепт'}</div></div>`; }).join('')}
         <div class="bs sec">Немає е-рецепта? Оберіть «Забрати в аптеці» - там приймуть і паперовий.</div>
       ` : ''}
     ` : ''}
@@ -424,9 +469,12 @@ kitadd() {
     <div class="card" style="gap:4px"><div class="h4">${d.name}</div><div class="bs sec">${d.form} · ${d.pack}</div><div class="bs sec">${d.dose}</div></div>
     <div><div class="strong" style="margin-bottom:8px">Скільки залишилось</div>
       <div class="stepper"><button class="stp" data-act="ka:left:-1" ${sel.left <= 1 ? 'disabled' : ''}>${ic('minus')}</button><span class="qty">${sel.left}</span><button class="stp" data-act="ka:left:1">${ic('plus')}</button></div></div>
-    <div><div class="strong" style="margin-bottom:8px">Скільки приймати на день</div>
-      <div class="stepper"><button class="stp" data-act="ka:per:-1" ${sel.per <= 1 ? 'disabled' : ''}>${ic('minus')}</button><span class="qty">${sel.per} / день</span><button class="stp" data-act="ka:per:1" ${sel.per >= 6 ? 'disabled' : ''}>${ic('plus')}</button></div></div>
-    <div class="card"><div class="row top" style="gap:12px">${ic('bell', 'i20')}<div class="bs sec">${(() => { const w = Math.floor(sel.left / sel.per) - 2;
+    <div><div class="strong" style="margin-bottom:8px">По скільки за раз</div>
+      <div class="stepper"><button class="stp" data-act="ka:dose:-1" ${sel.dose <= 1 ? 'disabled' : ''}>${ic('minus')}</button><span class="qty">${sel.dose} ${unitOf(d)}</span><button class="stp" data-act="ka:dose:1" ${sel.dose >= 6 ? 'disabled' : ''}>${ic('plus')}</button></div></div>
+    <div><div class="strong" style="margin-bottom:8px">Скільки разів на день</div>
+      <div class="stepper"><button class="stp" data-act="ka:per:-1" ${sel.per <= 1 ? 'disabled' : ''}>${ic('minus')}</button><span class="qty">${sel.per} ${plural(sel.per, 'раз', 'рази', 'разів')}</span><button class="stp" data-act="ka:per:1" ${sel.per >= 6 ? 'disabled' : ''}>${ic('plus')}</button></div></div>
+    <div class="bs sec">Разом ${sel.dose * sel.per} ${unitOf(d)} на день. За інструкцією: ${d.dose}.</div>
+    <div class="card"><div class="row top" style="gap:12px">${ic('bell', 'i20')}<div class="bs sec">${(() => { const w = Math.floor(sel.left / (sel.dose * sel.per)) - 2;
       return w >= 1 ? `Нагадаємо ${dateIn(w)}, коли залишиться на 2 дні.` : 'Нагадаємо вже завтра - запасу майже не лишилось.'; })()}</div></div></div>
   </div>
   <div class="actionbar"><button class="btn primary full" data-act="ka-save">${sel.edit ? 'Зберегти' : 'Додати в аптечку'}</button></div>` };
@@ -434,9 +482,11 @@ kitadd() {
 
 reminders() {
   const list = todayReminders();
-  return { bottom: 'tab', tab: 'reminders', html: `${sb()}${tbLarge('Нагадування')}
+  return { bottom: 'tab', tab: 'reminders', html: `${sb()}${tbLarge('Нагадування', `<button class="ib" data-act="kitnew" aria-label="Додати нагадування">${ic('plus')}</button>`)}
   <div class="content">
-    ${list.length ? `<div class="strong sec">Сьогодні</div>${list.map(remCard).join('')}`
+    ${list.length ? `<div class="strong sec">Сьогодні</div>${list.map(remCard).join('')}
+      <button class="btn secondary m" data-act="kitnew" style="align-self:flex-start">Додати нагадування</button>
+      <div class="cap sec">Нагадування створюються з ліків у «Моїй аптечці».</div>`
     : (nextSnooze() ? `<div class="empty"><div class="circle">${ic('clock')}</div><div class="h3">Відкладено</div><div class="bs sec">Наступне нагадування о ${hhmmOf(nextSnooze())}. Поки що тут порожньо.</div><button class="btn secondary m" data-act="unsnooze">Показати зараз</button></div>`
       : `<div class="empty"><div class="circle">${ic('check')}</div><div class="h3">На сьогодні все</div><div class="bs sec">Нові нагадування зʼявляться тут: про прийом ліків і про те, що вони закінчуються.</div><button class="btn secondary m" data-act="tab:kit">Відкрити аптечку</button></div>`)}
   </div>${tabbar('reminders')}` };
@@ -455,6 +505,7 @@ ai() {
       <button class="chip aic" data-act="aiq:low">Що в мене закінчується?</button>
       <button class="chip aic" data-act="aiq:temp">Що пити при температурі?</button>
     </div>`}
+    ${S.aiChat.length ? '' : `<div class="cap sec" style="margin-top:4px">${aiLive() ? 'Режим: жива модель (Gemini). Запитання надсилаються в Google.' : 'Режим: вбудовані відповіді. Живу модель можна підключити в профілі.'}</div>`}
   </div>
   <div class="actionbar"><div class="row" style="gap:8px">
     <label class="field grow"><input id="aiq" type="text" autocomplete="off" enterkeyhint="send" placeholder="Напишіть запитання" aria-label="Запитання до помічника" value="${esc(S.aiSeed ? S.aiSeed + ' ' : '')}"></label>
@@ -472,6 +523,17 @@ profile() {
     <button class="card card-btn" data-act="go:ai"><div class="row between"><span class="row body ai">${ic('sparkle', 'i20')} &nbsp;ШІ-помічник</span>${ic('chev', 'i16')}</div></button>
     <div class="card" style="gap:4px"><div class="bss">Адреса доставки</div><div class="bs sec">${esc(S.profile.addr)}</div></div>
     <button class="toggle ${S.remindOn ? 'on' : ''}" data-act="remind" role="switch" aria-checked="${S.remindOn}"><span class="body">Нагадування про ліки</span><span class="track"></span></button>
+    <div class="hr"></div>
+    <div class="card" style="gap:8px">
+      <div class="bss">Живий ШІ-помічник</div>
+      <div class="bs sec">${aiLive() ? 'Підключено. Запитання з чату надсилаються в Google Gemini.' : 'Зараз помічник відповідає вбудованими відповідями. Щоб підключити модель, вставте ключ Google AI Studio.'}</div>
+      <label class="field"><input id="gk" type="text" autocomplete="off" spellcheck="false" placeholder="AIza…" aria-label="Ключ Gemini API" value="${esc(gkey())}"></label>
+      <div class="row" style="gap:8px">
+        <button class="btn secondary m" data-act="gk-save">Зберегти ключ</button>
+        ${aiLive() ? '<button class="btn text m" data-act="gk-clear">Прибрати</button>' : ''}
+      </div>
+      <div class="cap sec">Ключ зберігається лише на цьому пристрої й не потрапляє в код застосунку.</div>
+    </div>
     <div class="hr"></div>
     <button class="btn text full" data-act="reset">Очистити дані застосунку</button>
     <div class="cap sec center">Навчальний прототип Tabletki.ua · ПЗ-24</div>
@@ -516,11 +578,12 @@ function nextSnooze() {
   const now = Date.now(), t = Object.values(S.snooze || {}).filter(x => x > now);
   return t.length ? Math.min.apply(null, t) : 0;
 }
+const cheapest = (d) => { const l = PHARMACIES.filter(p => stockOf(d.id, p.id) > 0); if (!l.length) return null; const ph = l.slice().sort((x, y) => priceOf(d, x.id) - priceOf(d, y.id))[0]; return { ph, price: priceOf(d, ph.id) }; };
 function remCard(r, compact) {
   const d = drugById(r.k.id);
   const bought = compact ? '' : `<button class="btn text m" data-act="bought:${r.k.id}">Вже купив</button>`;
   if (r.t === 'low') return `<div class="rem" id="rem-low-${r.k.id}">
-    <div class="row top" style="gap:12px"><span class="rem-ic">${ic('bell', 'i16')}</span><div class="grow"><div class="h4">${d.name} закінчується</div><div class="bs sec">Залишилось ${r.k.left} ${r.k.unit} — на ${daysLeft(r.k)} ${plural(daysLeft(r.k), 'день', 'дні', 'днів')}. Забронювати?</div></div></div>
+    <div class="row top" style="gap:12px"><span class="rem-ic">${ic('bell', 'i16')}</span><div class="grow"><div class="h4">${d.name} закінчується</div><div class="bs sec">Залишилось ${r.k.left} ${r.k.unit} — на ${daysLeft(r.k)} ${plural(daysLeft(r.k), 'день', 'дні', 'днів')}.</div>${(() => { const c = cheapest(d); return c ? `<div class="bs">${money(c.price)} — ${c.ph.name}, ${c.ph.km} км.</div>` : '<div class="bs sec">Поки немає в аптеках поблизу.</div>'; })()}</div></div>
     <div class="row wrap"><button class="btn primary m" data-act="rebuy:${r.k.id}">Купити знову</button><button class="btn text m" data-act="later:${r.k.id}">Пізніше</button>${bought}</div></div>`;
   return `<div class="rem" id="rem-dose-${r.k.id}">
     <div class="row top" style="gap:12px"><span class="rem-ic">${ic('clock', 'i16')}</span><div class="grow"><div class="h4">Час прийняти ${d.name}</div><div class="bs sec">${esc(r.k.note)}</div></div></div>
@@ -798,7 +861,7 @@ function setErxErr(id) {
     if (!f) return;
     const on = x === id;
     f.classList.toggle('bad', on); h.classList.toggle('bad', on);
-    h.textContent = on ? 'Номер е-рецепта - це 6 цифр з SMS від лікаря' : 'Аптека погасить саме цей рецепт перед передачею кур’єру';
+    h.textContent = on ? 'Номер е-рецепта - це 6 цифр з SMS від лікаря' : '6 цифр із SMS від лікаря — аптека погасить саме цей рецепт';
   });
 }
 function setPhoneErr(on) {
@@ -830,7 +893,7 @@ function closeSheet() { if (!ov.classList.contains('open')) return; ov.classList
 /* ========== 9. Дії ========== */
 function collapse(id, then) { const el = document.getElementById(id); if (el) { el.classList.add('out-anim'); setTimeout(then, 300); } else then(); }
 function startOrder(items) {
-  S.draft = { items, ph: null, mode: 'pickup', slot: slots()[0].id, addr: S.profile.addr, cut: [], erx: {}, erxErr: null };
+  S.draft = { items, ph: null, mode: 'pickup', slot: null, addr: S.profile.addr, cut: [], erx: {}, erxErr: null };
   S.phoneErr = false; go('pharm');
 }
 function rxCheck(items, then) {
@@ -871,21 +934,20 @@ const ACT = {
   'aiq': (k) => {
     const texts = { mix: 'Чи можна приймати мої ліки разом?', low: 'Що в мене закінчується?', temp: 'Що пити при температурі?' };
     S.aiChat.push({ who: 'me', t: texts[k] }); S.aiBusy = true; rerender();
-    setTimeout(() => {
+    aiAnswer(texts[k], () => {
       let a = '';
       if (k === 'mix') { const n = S.kit.map(x => drugById(x.id)); a = `${n[0].name} (${n[0].sub}) і ${n[1].name} (${n[1].sub}) — різні діючі речовини, прямої заборони в інструкціях немає. Але остаточно це має підтвердити лікар або фармацевт. Це не медична порада.`; }
       else if (k === 'low') { const low = S.kit.filter(x => daysLeft(x) <= 3); a = low.length ? `Закінчується: ${low.map(x => `${drugById(x.id).name} (на ${daysLeft(x)} ${plural(daysLeft(x), 'день', 'дні', 'днів')})`).join(', ')}. Відкрийте «Мою аптечку», щоб замовити.` : 'Поки нічого не закінчується — запасу вистачає більш ніж на 3 дні.'; }
       else a = 'При температурі вище 38,5 °C зазвичай застосовують парацетамол або ібупрофен — у дозі з інструкції. Пийте більше рідини. Якщо температура тримається понад 3 дні, зверніться до лікаря. Це не медична порада.';
-      S.aiChat.push({ who: 'bot', t: a }); S.aiBusy = false; rerender();
-    }, 1000);
+      return a;
+    });
   },
   aisend: () => {
     const el = document.getElementById('aiq'); if (!el) return;
     const q = el.value.trim(); if (!q) { el.focus(); return; }
     el.value = '';
     S.aiChat.push({ who: 'me', t: esc(q) }); S.aiBusy = true; rerender();
-    setTimeout(() => { S.aiChat.push({ who: 'bot', t: aiReply(q) }); S.aiBusy = false; rerender();
-      const f = document.getElementById('aiq'); if (f) f.focus(); }, 800);
+    aiAnswer(q, () => aiReply(q));
   },
   buy: (id) => startOrder([{ id, qty: S.qty[id] || 1 }]),
   tocart: (id) => {
@@ -929,6 +991,7 @@ const ACT = {
     if (d.length !== 12) { setPhoneErr(true); if (ph) { ph.focus(); if (!ph.value) ph.value = '+380 '; } return; }
     const ad = document.getElementById('addr');
     if (S.draft.mode === 'delivery' && ad && ad.value.trim().length < 5) { showToast('Вкажіть адресу доставки', { icon: 'alert' }); ad.focus(); return; }
+    if (S.draft.mode === 'delivery' && !S.draft.slot) { showToast('Оберіть, коли привезти', { icon: 'alert' }); return; }
     if (S.draft.mode === 'delivery') {
       const bad = Array.from(document.querySelectorAll('[data-erx]')).find(x => digits(x.value).length !== 6);
       if (bad) { setErxErr(bad.getAttribute('data-erx')); bad.focus(); bad.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
@@ -936,17 +999,17 @@ const ACT = {
     const btn = document.getElementById('okBtn'); btn.classList.add('loading'); btn.innerHTML = `${ic('loader', 'spin')} Зачекайте…`;
     setTimeout(() => {
       const dr = S.draft, phd = phById(dr.ph);
-      const slot = slotById(dr.slot);
-      const total = dr.items.reduce((a, i) => a + priceOf(drugById(i.id), dr.ph) * i.qty, 0) + (dr.mode === 'delivery' ? slot.price : 0);
+      const slot = dr.slot ? slotById(dr.slot) : null;
+      const total = dr.items.reduce((a, i) => a + priceOf(drugById(i.id), dr.ph) * i.qty, 0) + (dr.mode === 'delivery' && slot ? slot.price : 0);
       const num = String(++S.orderSeq).replace(/(\d{2})(\d{3})/, '$1 $2');
       const o = { num, ph: dr.ph, mode: dr.mode, items: dr.items, total, step: 1, phone: S.profile.phone,
-        addr: ad ? ad.value : S.profile.addr, slotLabel: dr.mode === 'delivery' ? slot.label : '', date: 'сьогодні',
+        addr: ad ? ad.value : S.profile.addr, slotLabel: dr.mode === 'delivery' && slot ? slot.label : '', date: 'сьогодні',
         erx: dr.mode === 'delivery' ? Object.assign({}, dr.erx) : null, at: Date.now(), added: [] };
       S.orders.push(o);
       if (S.addKit !== false) dr.items.forEach(i => {
         const k = kitItem(i.id), d2 = drugById(i.id), add = parseInt((d2.pack.match(/\d+/) || [20])[0], 10) * i.qty;
         if (k) { k.left += add; o.added.push({ id: i.id, n: add, created: false }); }
-        else { S.kit.push({ id: i.id, left: add, per: 1, unit: 'шт.', note: d2.dose }); o.added.push({ id: i.id, n: add, created: true }); }
+        else { S.kit.push({ id: i.id, left: add, dose: 1, per: 1, unit: unitOf(d2), note: d2.dose }); o.added.push({ id: i.id, n: add, created: true }); }
       });
       S.cart = S.cart.filter(c => !dr.items.some(i => i.id === c.id));
       setTimeout(() => { const oo = S.orders.find(x => x.num === num); if (oo && oo.step === 1) { oo.step = 2; save(); if (['success', 'order', 'home'].includes(cur().s)) rerender(); } }, 9000);
@@ -992,16 +1055,29 @@ const ACT = {
   unsnooze: () => { S.snooze = {}; rerender(); },
   remind: () => { S.remindOn = !S.remindOn; rerender(); showToast(S.remindOn ? 'Нагадування увімкнено' : 'Нагадування вимкнено', { icon: 'bell' }); },
   kitdel: (id) => { S.kit = S.kit.filter(k => k.id !== id); rerender(); showToast('Прибрано з аптечки', { icon: 'info' }); },
-  kitpick: (id) => { const d = drugById(id); S.kitAdd = { id, left: parseInt((d.pack.match(/\d+/) || [20])[0], 10), per: 1, edit: false }; rerender(); },
+  kitpick: (id) => { const d = drugById(id); S.kitAdd = { id, left: parseInt((d.pack.match(/\d+/) || [20])[0], 10), dose: 1, per: 1, edit: false }; rerender(); },
   kitnew: () => { S.kq = ''; S.kitAdd = null; go('kitadd'); },
-  kitedit: (id) => { const k = kitItem(id); if (!k) return; S.kitAdd = { id, left: k.left, per: k.per, edit: true }; go('kitadd'); },
+  kitedit: (id) => { const k = kitItem(id); if (!k) return; S.kitAdd = { id, left: k.left, dose: k.dose || 1, per: k.per, edit: true }; go('kitadd'); },
   ka: (arg) => { const [f, n] = arg.split(':'); S.kitAdd[f] = Math.max(1, S.kitAdd[f] + (+n)); rerender(); },
   'ka-save': () => {
     const s = S.kitAdd, d = drugById(s.id), ex = kitItem(s.id);
-    const note = `${s.per} ${plural(s.per, 'раз', 'рази', 'разів')} на день`;
-    if (ex) { ex.left = s.left; ex.per = s.per; ex.note = note; } else S.kit.push({ id: s.id, left: s.left, per: s.per, unit: 'шт.', note });
+    const note = `${s.dose} ${unitOf(d)} × ${s.per} ${plural(s.per, 'раз', 'рази', 'разів')} на день`;
+    if (ex) { ex.left = s.left; ex.dose = s.dose; ex.per = s.per; ex.unit = unitOf(d); ex.note = note; }
+    else S.kit.push({ id: s.id, left: s.left, dose: s.dose, per: s.per, unit: unitOf(d), note });
     S.kitAdd = null; S.kq = ''; S.stack = [{ s: 'kit' }]; mount('back');
     setTimeout(() => showToast(`${d.name} — схему прийому ${s.edit ? 'оновлено' : 'додано в аптечку'}`, { icon: 'check' }), 200);
+  },
+  'gk-save': () => {
+    const el = document.getElementById('gk'); if (!el) return;
+    const v = el.value.trim();
+    try { v ? localStorage.setItem('gkey', v) : localStorage.removeItem('gkey'); }
+    catch (e) { showToast('Не вдалося зберегти ключ', { icon: 'alert' }); return; }
+    rerender();
+    showToast(v ? 'Ключ збережено — помічник працює через Gemini' : 'Ключ прибрано', { icon: 'check' });
+  },
+  'gk-clear': () => {
+    try { localStorage.removeItem('gkey'); } catch (e) {}
+    rerender(); showToast('Ключ прибрано — вбудовані відповіді', { icon: 'info' });
   },
   reset: () => openSheet(`<div class="circle danger">${ic('alert')}</div><h2 class="h2 center">Очистити дані?</h2>
     <div class="body sec center">Замовлення, аптечка й налаштування повернуться до початкових. Це потрібно перед новою сесією тестування.</div>
