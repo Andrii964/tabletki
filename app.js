@@ -69,7 +69,7 @@ const cur = () => S.stack[S.stack.length - 1];
 /* ========== 3. Дрібні помічники ========== */
 const money = (n) => `${n} грн`;
 const plural = (n, a, b, c) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c); };
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const cartCount = () => S.cart.reduce((a, i) => a + i.qty, 0);
 const unitOf = (d) => /апсул/i.test(d.form) ? 'капс.' : /іроп|озчин|раплі/i.test(d.form) ? 'мл' : 'таб.';
 const daysLeft = (k) => Math.floor(k.left / Math.max((k.dose || 1) * k.per, 1));
@@ -140,9 +140,20 @@ const GEMINI_MODEL = 'gemini-3.5-flash';
 const gkey = () => { try { return localStorage.getItem('gkey') || ''; } catch (e) { return ''; } };
 const aiLive = () => gkey().length > 10;
 
-async function askGemini(q) {
+function plainText(t) {
+  return String(t)
+    .replace(/<[^>]*>/g, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/\*(.+?)\*/g, '$1')
+    .replace(/^\s*[*\-\u2022]\s+/gm, '\u2022 ')
+    .replace(/[`#]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+async function askGemini(q, noThink) {
   const sys = `Ти ШІ-помічник українського аптечного застосунку Tabletki.ua.
-Відповідай українською, 2-4 речення, без списків і без розмітки.
+Відповідай українською, 2-4 речення.\nПиши ЧИСТИМ ТЕКСТОМ: без HTML, без markdown, без зірочок, без заголовків і без таблиць.
 Не став діагнозів і не призначай лікування - радь звернутися до лікаря або фармацевта.
 Наприкінці відповіді про здоровʼя додавай: Це не медична порада.
 В аптечці користувача: ${S.kit.map(k => drugById(k.id).name + ' (' + drugById(k.id).sub + ')').join(', ') || 'нічого'}.`;
@@ -154,15 +165,18 @@ async function askGemini(q) {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: sys }] },
         contents: [{ role: 'user', parts: [{ text: q }] }],
-        generationConfig: { maxOutputTokens: 400 }
+        generationConfig: Object.assign({ maxOutputTokens: 2000 }, noThink ? {} : { thinkingConfig: { thinkingLevel: 'LOW' } })
       })
     });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) { if (r.status === 400 && !noThink) { clearTimeout(tm); return askGemini(q, true); } throw new Error('HTTP ' + r.status); }
     const j = await r.json();
     const t = j.candidates && j.candidates[0] && j.candidates[0].content
       && j.candidates[0].content.parts && j.candidates[0].content.parts[0].text;
-    if (!t || !t.trim()) throw new Error('порожня відповідь');
-    return t.trim();
+    if (!t || !t.trim()) {
+      const fr = j.candidates && j.candidates[0] && j.candidates[0].finishReason;
+      throw new Error(fr === 'MAX_TOKENS' ? 'відповідь не вмістилась у ліміт' : 'порожня відповідь');
+    }
+    return plainText(t);
   } finally { clearTimeout(tm); }
 }
 
@@ -786,10 +800,17 @@ function mount(dir) {
   } else if (old) old.remove();
   afterMount(el); save();
 }
+/* Чат завжди тягнемо донизу: і коли зʼявився індикатор «думаю», і коли прийшла відповідь. */
+function scrollChat(el) {
+  el.scrollTop = el.scrollHeight;
+  requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+  setTimeout(() => { el.scrollTop = el.scrollHeight; }, 60);
+}
 function rerender() {
   const old = vp.lastElementChild, sc = old && old.querySelector('.content'), top = sc ? sc.scrollTop : 0;
   mount(null);
-  const nc = vp.lastElementChild.querySelector('.content'); if (nc) nc.scrollTop = top;
+  const nc = vp.lastElementChild.querySelector('.content');
+  if (nc) { if (nc.id === 'chat') scrollChat(nc); else nc.scrollTop = top; }
 }
 function go(s, p) { S.stack.push(Object.assign({ s }, p || {})); mount('fwd'); }
 function back() { if (S.stack.length > 1) { S.stack.pop(); closeSheet(); mount('back'); } }
@@ -828,7 +849,7 @@ function afterMount(el) {
   if (aq && S.focusAi) { setTimeout(() => { aq.focus({ preventScroll: true }); aq.setSelectionRange(aq.value.length, aq.value.length); }, 80); S.focusAi = false; S.aiSeed = ''; }
   if (aq) aq.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ACT.aisend(); } });
   const chat = el.querySelector('#chat');
-  if (chat) chat.scrollTop = chat.scrollHeight;
+  if (chat) scrollChat(chat);
 }
 function rerenderKeepFocus(sel) {
   const was = document.activeElement && document.activeElement.matches(sel);
