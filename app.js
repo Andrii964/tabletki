@@ -180,12 +180,40 @@ async function askGemini(q, noThink) {
   } finally { clearTimeout(tm); }
 }
 
+/* 503/500/429 - це тимчасові збої на боці Google. Пробуємо ще двічі, перш ніж здаватись. */
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+async function askGeminiRetry(q) {
+  let last;
+  for (let i = 0; i < 3; i++) {
+    try { return await askGemini(q); }
+    catch (e) {
+      last = e;
+      const m = /HTTP (\d+)/.exec(String(e.message || ''));
+      const code = m ? +m[1] : 0;
+      if (code !== 503 && code !== 500 && code !== 429) break;
+      if (i < 2) await sleep(1500 * (i + 1));
+    }
+  }
+  throw last;
+}
+function aiErrText(e) {
+  const msg = String((e && e.message) || e);
+  const m = /HTTP (\d+)/.exec(msg);
+  const code = m ? +m[1] : 0;
+  if (code === 503 || code === 500) return 'сервіс Google зараз перевантажений';
+  if (code === 429) return 'вичерпано безплатний ліміт запитів';
+  if (code === 403) return 'ключ не приймається';
+  if (code === 404) return 'ця модель недоступна';
+  if (/abort/i.test(msg)) return 'відповідь не прийшла вчасно';
+  return msg;
+}
+
 /* Відповідь бота: жива модель, якщо є ключ; інакше - заготовлена. */
 function aiAnswer(q, fallback) {
   if (!aiLive()) { setTimeout(() => pushBot(fallback()), 900); return; }
-  askGemini(q)
+  askGeminiRetry(q)
     .then(t => pushBot(esc(t).replace(/\n/g, '<br>')))
-    .catch(e => pushBot(fallback() + `<div class="cap sec" style="margin-top:6px">Живу модель не вдалося запитати (${esc(String(e.message || e))}), показано вбудовану відповідь.</div>`));
+    .catch(e => pushBot(fallback() + `<div class="cap sec" style="margin-top:6px">Живу модель не вдалося запитати: ${esc(aiErrText(e))}. Показано вбудовану відповідь.</div>`));
 }
 function pushBot(t) {
   S.aiChat.push({ who: 'bot', t }); S.aiBusy = false; rerender();
