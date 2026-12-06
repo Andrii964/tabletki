@@ -136,7 +136,7 @@ function sortOffers(list) {
 
 /* ========== 3b. Живий ШІ (Gemini) ========== */
 /* Ключ береться з localStorage ('gkey'), у коді його немає. Без ключа працюють заготовлені відповіді. */
-const GEMINI_MODEL = 'gemini-3-flash-preview';
+const GEMINI_MODEL = 'gemini-3.5-flash';
 const gkey = () => { try { return localStorage.getItem('gkey') || ''; } catch (e) { return ''; } };
 const aiLive = () => gkey().length > 10;
 
