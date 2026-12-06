@@ -136,8 +136,10 @@ function sortOffers(list) {
 
 /* ========== 3b. Живий ШІ (Gemini) ========== */
 /* Ключ береться з localStorage ('gkey'), у коді його немає. Без ключа працюють заготовлені відповіді. */
-const APP_VER = 'v11';
-const GEMINI_MODEL = 'gemini-3.5-flash';
+const APP_VER = 'v12';
+/* Перша - розумніша, друга - менш завантажена. Якщо перша віддає 503, іде запит до другої. */
+const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+let GEMINI_USED = GEMINI_MODELS[0];
 const gkey = () => { try { return localStorage.getItem('gkey') || ''; } catch (e) { return ''; } };
 const aiLive = () => gkey().length > 10;
 
@@ -152,7 +154,7 @@ function plainText(t) {
     .trim();
 }
 
-async function askGemini(q, noThink) {
+async function askGemini(q, model, noThink) {
   const sys = `Ти ШІ-помічник українського аптечного застосунку Tabletki.ua.
 Відповідай українською, 2-4 речення.\nПиши ЧИСТИМ ТЕКСТОМ: без HTML, без markdown, без зірочок, без заголовків і без таблиць.
 Не став діагнозів і не призначай лікування - радь звернутися до лікаря або фармацевта.
@@ -160,7 +162,7 @@ async function askGemini(q, noThink) {
 В аптечці користувача: ${S.kit.map(k => drugById(k.id).name + ' (' + drugById(k.id).sub + ')').join(', ') || 'нічого'}.`;
   const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 20000);
   try {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', signal: ctrl.signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gkey() },
       body: JSON.stringify({
@@ -169,7 +171,7 @@ async function askGemini(q, noThink) {
         generationConfig: Object.assign({ maxOutputTokens: 4000 }, noThink ? {} : { thinkingConfig: { thinkingLevel: 'LOW' } })
       })
     });
-    if (!r.ok) { if (r.status === 400 && !noThink) { clearTimeout(tm); return askGemini(q, true); } throw new Error('HTTP ' + r.status); }
+    if (!r.ok) { if (r.status === 400 && !noThink) { clearTimeout(tm); return askGemini(q, model, true); } throw new Error('HTTP ' + r.status); }
     const j = await r.json();
     const cand = (j.candidates && j.candidates[0]) || {};
     const parts = (cand.content && cand.content.parts) || [];
@@ -178,6 +180,7 @@ async function askGemini(q, noThink) {
       const fr = cand.finishReason;
       throw new Error(fr === 'MAX_TOKENS' ? 'відповідь не вмістилась у ліміт' : 'порожня відповідь');
     }
+    GEMINI_USED = model;
     return plainText(t);
   } finally { clearTimeout(tm); }
 }
@@ -186,14 +189,16 @@ async function askGemini(q, noThink) {
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 async function askGeminiRetry(q) {
   let last;
-  for (let i = 0; i < 3; i++) {
-    try { return await askGemini(q); }
-    catch (e) {
-      last = e;
-      const m = /HTTP (\d+)/.exec(String(e.message || ''));
-      const code = m ? +m[1] : 0;
-      if (code !== 503 && code !== 500 && code !== 429) break;
-      if (i < 2) await sleep(1500 * (i + 1));
+  for (const model of GEMINI_MODELS) {
+    for (let i = 0; i < 2; i++) {
+      try { return await askGemini(q, model); }
+      catch (e) {
+        last = e;
+        const m = /HTTP (\d+)/.exec(String(e.message || ''));
+        const code = m ? +m[1] : 0;
+        if (code !== 503 && code !== 500 && code !== 429) throw e;  // не тимчасова - далі немає сенсу
+        if (i === 0) await sleep(1200);
+      }
     }
   }
   throw last;
@@ -577,7 +582,7 @@ profile() {
         ${aiLive() ? '<button class="btn text m" data-act="gk-clear">Прибрати</button>' : ''}
       </div>
       <div class="cap sec">Ключ зберігається лише на цьому пристрої й не потрапляє в код застосунку.</div>
-      <div class="cap sec">Версія прототипу ${APP_VER} · модель ${GEMINI_MODEL}</div>
+      <div class="cap sec">Версія прототипу ${APP_VER} · моделі: ${GEMINI_MODELS.join(', ')}</div>
     </div>
     <div class="hr"></div>
     <button class="btn text full" data-act="reset">Очистити дані застосунку</button>
