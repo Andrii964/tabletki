@@ -136,6 +136,7 @@ function sortOffers(list) {
 
 /* ========== 3b. Живий ШІ (Gemini) ========== */
 /* Ключ береться з localStorage ('gkey'), у коді його немає. Без ключа працюють заготовлені відповіді. */
+const APP_VER = 'v11';
 const GEMINI_MODEL = 'gemini-3.5-flash';
 const gkey = () => { try { return localStorage.getItem('gkey') || ''; } catch (e) { return ''; } };
 const aiLive = () => gkey().length > 10;
@@ -165,15 +166,16 @@ async function askGemini(q, noThink) {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: sys }] },
         contents: [{ role: 'user', parts: [{ text: q }] }],
-        generationConfig: Object.assign({ maxOutputTokens: 2000 }, noThink ? {} : { thinkingConfig: { thinkingLevel: 'LOW' } })
+        generationConfig: Object.assign({ maxOutputTokens: 4000 }, noThink ? {} : { thinkingConfig: { thinkingLevel: 'LOW' } })
       })
     });
     if (!r.ok) { if (r.status === 400 && !noThink) { clearTimeout(tm); return askGemini(q, true); } throw new Error('HTTP ' + r.status); }
     const j = await r.json();
-    const t = j.candidates && j.candidates[0] && j.candidates[0].content
-      && j.candidates[0].content.parts && j.candidates[0].content.parts[0].text;
+    const cand = (j.candidates && j.candidates[0]) || {};
+    const parts = (cand.content && cand.content.parts) || [];
+    const t = parts.filter(x => x && typeof x.text === 'string' && !x.thought).map(x => x.text).join('');
     if (!t || !t.trim()) {
-      const fr = j.candidates && j.candidates[0] && j.candidates[0].finishReason;
+      const fr = cand.finishReason;
       throw new Error(fr === 'MAX_TOKENS' ? 'відповідь не вмістилась у ліміт' : 'порожня відповідь');
     }
     return plainText(t);
@@ -575,6 +577,7 @@ profile() {
         ${aiLive() ? '<button class="btn text m" data-act="gk-clear">Прибрати</button>' : ''}
       </div>
       <div class="cap sec">Ключ зберігається лише на цьому пристрої й не потрапляє в код застосунку.</div>
+      <div class="cap sec">Версія прототипу ${APP_VER} · модель ${GEMINI_MODEL}</div>
     </div>
     <div class="hr"></div>
     <button class="btn text full" data-act="reset">Очистити дані застосунку</button>
