@@ -136,12 +136,15 @@ function sortOffers(list) {
 
 /* ========== 3b. Живий ШІ (Gemini) ========== */
 /* Ключ береться з localStorage ('gkey'), у коді його немає. Без ключа працюють заготовлені відповіді. */
-const APP_VER = 'v12';
+const APP_VER = 'v14';
 /* Перша - розумніша, друга - менш завантажена. Якщо перша віддає 503, іде запит до другої. */
 const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 let GEMINI_USED = GEMINI_MODELS[0];
 const gkey = () => { try { return localStorage.getItem('gkey') || ''; } catch (e) { return ''; } };
-const aiLive = () => gkey().length > 10;
+/* Проксі тримає ключ у себе, тому помічник працює в усіх, хто відкрив посилання.
+   Порожній рядок - проксі вимкнено, тоді потрібен особистий ключ у Профілі. */
+const AI_PROXY = '';
+const aiLive = () => !!AI_PROXY || gkey().length > 10;
 
 function plainText(t) {
   return String(t)
@@ -160,11 +163,15 @@ async function askGemini(q, model, noThink) {
 Не став діагнозів і не призначай лікування - радь звернутися до лікаря або фармацевта.
 Наприкінці відповіді про здоровʼя додавай: Це не медична порада.
 В аптечці користувача: ${S.kit.map(k => drugById(k.id).name + ' (' + drugById(k.id).sub + ')').join(', ') || 'нічого'}.`;
-  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 20000);
+  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 30000);
   try {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    const own = gkey();                 // особистий ключ, якщо введений, має пріоритет
+    const url = own ? `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`
+                    : `${AI_PROXY}/${model}`;
+    const r = await fetch(url, {
       method: 'POST', signal: ctrl.signal,
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gkey() },
+      headers: own ? { 'Content-Type': 'application/json', 'x-goog-api-key': own }
+                   : { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: sys }] },
         contents: [{ role: 'user', parts: [{ text: q }] }],
@@ -194,6 +201,7 @@ async function askGeminiRetry(q) {
       try { return await askGemini(q, model); }
       catch (e) {
         last = e;
+        if (e && e.name === 'AbortError') break;  // модель думає задовго - не чекаємо її вдруге, беремо наступну
         const m = /HTTP (\d+)/.exec(String(e.message || ''));
         const code = m ? +m[1] : 0;
         if (code !== 503 && code !== 500 && code !== 429) throw e;  // не тимчасова - далі немає сенсу
