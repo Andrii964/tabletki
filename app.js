@@ -136,14 +136,14 @@ function sortOffers(list) {
 
 /* ========== 3b. Живий ШІ (Gemini) ========== */
 /* Ключ береться з localStorage ('gkey'), у коді його немає. Без ключа працюють заготовлені відповіді. */
-const APP_VER = 'v14';
+const APP_VER = 'v15';
 /* Перша - розумніша, друга - менш завантажена. Якщо перша віддає 503, іде запит до другої. */
 const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 let GEMINI_USED = GEMINI_MODELS[0];
 const gkey = () => { try { return localStorage.getItem('gkey') || ''; } catch (e) { return ''; } };
 /* Проксі тримає ключ у себе, тому помічник працює в усіх, хто відкрив посилання.
    Порожній рядок - проксі вимкнено, тоді потрібен особистий ключ у Профілі. */
-const AI_PROXY = '';
+const AI_PROXY = 'https://tabletki-ai.andrijsv1.workers.dev';
 const aiLive = () => !!AI_PROXY || gkey().length > 10;
 
 function plainText(t) {
